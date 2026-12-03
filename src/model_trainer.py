@@ -9,7 +9,7 @@ from sklearn.naive_bayes import MultinomialNB
 from src.feature_extractor import TextFeatureExtractor
 
 def build_classifier(clf_name: str, params: dict):
-    """Instancia el clasificador optimizado con los hiperparámetros seleccionados."""
+    """Instancia el clasificador optimizado y seguro para entornos cloud (sin multiproceso)."""
     if clf_name == "Regresión logística":
         return LogisticRegression(
             penalty=params.get("penalty", "l2"),
@@ -22,15 +22,14 @@ def build_classifier(clf_name: str, params: dict):
         kernel = params.get("kernel", "linear")
         C_val = params.get("C", 1.0)
         if kernel == "linear":
-            # LinearSVC calibrado es órdenes de magnitud más rápido que SVC en texto
             base_svm = LinearSVC(C=C_val, random_state=42, max_iter=1000)
             return CalibratedClassifierCV(base_svm, cv=3)
         return SVC(C=C_val, kernel=kernel, probability=True, random_state=42)
     elif clf_name == "Random Forest":
         return RandomForestClassifier(
             n_estimators=params.get("n_estimators", 100),
-            max_depth=params.get("max_depth", None),
-            n_jobs=-1,
+            max_depth=params.get("max_depth", 30),  # Evita árboles infinitos que consuman toda la RAM
+            n_jobs=1,
             random_state=42
         )
     elif clf_name == "Naive Bayes":
@@ -38,7 +37,7 @@ def build_classifier(clf_name: str, params: dict):
     raise ValueError(f"Clasificador no soportado: {clf_name}")
 
 def run_experiment(df, text_col, label_col, feat_cfg, clf_name, clf_params, test_size=0.2, cv_folds=0):
-    """Ejecuta el pipeline completo sin fuga de datos."""
+    """Ejecuta el pipeline completo sin fuga de datos y sin bloqueo de hilos."""
     X = np.asarray(df[text_col].tolist(), dtype=object)
     y = np.asarray(df[label_col].tolist(), dtype=object)
 
@@ -61,7 +60,8 @@ def run_experiment(df, text_col, label_col, feat_cfg, clf_name, clf_params, test
     cv_scores = None
     if cv_folds and cv_folds > 1:
         skf = StratifiedKFold(n_splits=cv_folds, shuffle=True, random_state=42)
-        cv_scores = cross_val_score(pipeline, X_train, y_train, cv=skf, scoring="accuracy", n_jobs=-1)
+        # n_jobs=1 evita deadlocks de joblib en Streamlit Community Cloud
+        cv_scores = cross_val_score(pipeline, X_train, y_train, cv=skf, scoring="accuracy", n_jobs=1)
 
     pipeline.fit(X_train, y_train)
     y_pred = pipeline.predict(X_test)
